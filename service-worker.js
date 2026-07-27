@@ -4,7 +4,7 @@
 // requires a live connection to load or save that data; this worker only
 // caches the shell (HTML/CSS/JS/icons/fonts), not any app data.
 
-const CACHE_NAME = 'stockline-shell-v25';
+const CACHE_NAME = 'stockline-shell-v26';
 
 const APP_SHELL = [
   './',
@@ -83,8 +83,25 @@ self.addEventListener('fetch', (event)=>{
     return;
   }
 
-  // Everything else (icons, manifest, fonts, CDN libraries): cache-first,
-  // refreshing the cache in the background when a network is available.
+  // Only cache-first the app's own shell files plus the specific static
+  // CDN hosts it's built from (fonts + the xlsx/jszip/supabase-js library
+  // FILES themselves, which barely change). Everything else — most
+  // importantly, Supabase's own API/data domain — must always go straight
+  // to the network, unintercepted. Without this check, a GET request that
+  // re-fetches stocks/orders after an add/edit/delete could get served a
+  // stale cached snapshot from before that change, making the change
+  // silently vanish from the UI (looked like items were "deleted" or
+  // never added). This was the actual bug.
+  const url = new URL(req.url);
+  const isSameOrigin = url.origin === self.location.origin;
+  const CACHEABLE_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com', 'cdn.jsdelivr.net'];
+  const isCacheableThirdParty = CACHEABLE_HOSTS.includes(url.hostname);
+  if(!isSameOrigin && !isCacheableThirdParty){
+    return; // don't intercept at all — let the browser make a normal network request
+  }
+
+  // Shell files and whitelisted CDN libraries: cache-first, refreshing the
+  // cache in the background when a network is available.
   event.respondWith((async ()=>{
     const cache = await caches.open(CACHE_NAME);
     const cached = await cache.match(req);

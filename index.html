@@ -16,6 +16,7 @@
 <meta name="apple-mobile-web-app-title" content="Stockline">
 <link rel="apple-touch-icon" href="icon-192.png">
 
+
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -733,15 +734,27 @@
     font-weight:700;
     line-height:1;
   }
-  .select-bar{
+  /* position:sticky lives on the WRAPPER, not on .select-bar itself.
+     A sticky element can only stick while scrolling through its own
+     containing block (normally its parent) — and #selectBarWrap's parent
+     is .app, which spans the whole scrollable page, giving it room to
+     stick. If sticky were applied to .select-bar directly, its
+     containing block would be #selectBarWrap, which is only ever as
+     tall as the bar itself, so there'd be zero room to stick and the
+     bar would just scroll away with the page (this was the actual
+     "select bar scrolls with the items" bug). Same mechanism
+     nav.bottom-tabs already relies on, since it's a direct, tall-parented
+     flex child rather than nested in a form-fitting wrapper. */
+  #selectBarWrap{
     position:sticky;
     top:0;
     z-index:15;
+  }
+  .select-bar{
     display:flex;
     align-items:center;
     justify-content:space-between;
     gap:10px;
-    margin:-18px -16px 14px -16px;
     padding:14px 16px;
     background:var(--paper);
     border-bottom:1px solid var(--line);
@@ -888,6 +901,15 @@
     padding:20px;
   }
   .modal-overlay.show{ opacity:1; pointer-events:auto; }
+  /* Applied only while the on-screen keyboard is open (see
+     handleKeyboardViewportChange): docks the card to the bottom of the
+     already-trimmed visible area — i.e. right above the keyboard — instead
+     of centering it, which left a large empty gap between the card and the
+     keyboard once the overlay was sized down to the visible viewport. */
+  .modal-overlay.keyboard-open,
+  .confirm-overlay.keyboard-open{
+    align-items:flex-end;
+  }
   .modal-card{
     background:var(--paper-raised);
     border:1px solid var(--line);
@@ -1042,16 +1064,16 @@
     }
     nav.bottom-tabs button .bn-badge{ position:static; margin-left:2px; }
 
-    /* Header, then the tab strip, then the install/update banner (if
-       showing), then the page content — the banner used to sit between
-       the header and the tabs; moved after the tabs via flex `order` so
-       nothing interrupts header -> tabs. */
+    /* Header, then the tab strip, then the install/update banner or the
+       select-bar (whichever is showing), then the page content — both the
+       banner and the select-bar used to sit between the header and the
+       tabs; moved after the tabs via flex `order` so nothing interrupts
+       header -> tabs. */
     .install-banner{ order:2; }
+    #selectBarWrap{ order:2; }
     main{ order:3; padding-bottom:24px; }
 
     .toast{ bottom:24px; }
-
-    .app.selecting .select-bar{ max-width:640px; } /* match .app's desktop width */
   }
 
   /* Selection mode (delete rows): take over the top app bar entirely
@@ -1067,14 +1089,35 @@
   .app.selecting #updateBanner{
     display:none;
   }
-  .app.selecting .select-bar{
-    position:fixed;
-    top:0;
-    left:0;
-    right:0;
-    max-width:520px;
-    margin:0 auto;
+  /* Desktop wants all three stacked instead of the header being replaced:
+     Stockline header, then the nav tabs, then the select-bar. Same
+     specificity as the hiding rule above, so this has to come after it in
+     the stylesheet to actually win at this width — see positionSelectBar()
+     for the matching top-offset change that stacks the bar below both. */
+  @media (min-width: 768px){
+    .app.selecting header.top{ display:flex; }
+    /* v2: the nav tab strip (Order/Active/Completed/Items/Suppliers) is
+       hidden during selection instead of staying stacked above the select
+       bar — WhatsApp-style, the select bar takes over right under the
+       header. positionSelectBar() doesn't need a code change for this:
+       a hidden nav's offsetHeight naturally reads as 0, so the JS-computed
+       top offset collapses to just the header's height on its own. */
+    .app.selecting nav.bottom-tabs{ display:none; }
+  }
+  /* position:sticky, not fixed — a fixed element's `top` is a raw pixel
+     offset against the browser's own viewport, which on mobile Chrome
+     changes size when the address bar auto-hides during a scroll gesture,
+     making a fixed bar visibly drift/get covered mid-swipe. Sticky is
+     computed natively against the page's own scroll port, the same
+     mechanism nav.bottom-tabs already relies on without issue, so it stays
+     correctly placed through the exact scroll interaction that was
+     breaking this. It also just fills #selectBarWrap's full width now, so
+     the old max-width/margin:auto centering (and the cascade-order fight
+     that came with it) isn't needed at all. */
+  .app.selecting #selectBarWrap{
     z-index:30;
+  }
+  .app.selecting .select-bar{
     background:var(--ink);
     border-bottom:none;
     box-shadow:0 4px 10px rgba(27,36,48,.08);
@@ -1143,6 +1186,15 @@
     <span class="ib-text">A new version of Stockline is ready</span>
     <button class="ib-install" onclick="applyAppUpdate()">Refresh</button>
   </div>
+
+  <!-- Deliberately NOT inside #main: main has `transform:translateZ(0)` for
+       animation performance, and any transform on an ancestor turns
+       position:fixed descendants into position:absolute-relative-to-that-
+       ancestor instead of truly viewport-fixed. Since main can grow to the
+       height of hundreds of items on desktop, a select-bar nested inside it
+       would scroll away with the list instead of staying put. Living here
+       as a sibling keeps it genuinely fixed regardless of list length. -->
+  <div id="selectBarWrap"></div>
 
   <main id="main"></main>
 
@@ -2919,6 +2971,11 @@ function findActiveOrderForStock(item){
 
 function render(){
   appEl.classList.toggle('selecting', isSelecting());
+  // Cleared here so screens that don't manage a select-bar (forms, order
+  // detail, the order picker) never show a stale one left over from
+  // whichever list screen was open before. The 4 list-render functions
+  // that do use it overwrite this synchronously later in the same call.
+  document.getElementById('selectBarWrap').innerHTML = '';
 
   const activeCount = orderHistory.filter(o=> o.status === 'active').length;
   const badge = document.getElementById('activeBadge');
@@ -3372,10 +3429,11 @@ function renderOrdersList(status){
   const inSelection = selectionMode && selectionTab === status;
 
   let html = '';
+  let selectBarHtml = '';
   if(inSelection){
     const visibleIds = getFilteredOrders(status).map(o=> o.id);
     const allSelected = visibleIds.length > 0 && visibleIds.every(id=> selectedOrderIds.has(id));
-    html += `
+    selectBarHtml = `
       <div class="select-bar">
         <div class="sb-left">
           <button class="sb-cancel" title="Cancel selection" onclick="cancelSelection()">✕</button>
@@ -3400,6 +3458,7 @@ function renderOrdersList(status){
 
   html += `<div id="ordersListWrap"></div>`;
 
+  document.getElementById('selectBarWrap').innerHTML = selectBarHtml;
   mainEl.innerHTML = html;
   renderOrdersListItems(status);
   positionSelectBar();
@@ -3460,35 +3519,43 @@ function renderOrdersListItems(status){
 // applies it as the nav's sticky `top`. On mobile the nav stays bottom-
 // fixed via normal flex layout and doesn't need this, so it's cleared.
 function positionNavBar(){
+  const header = document.querySelector('header.top');
   const nav = document.querySelector('nav.bottom-tabs');
-  if(!nav) return;
+  if(!header || !nav) return;
   const isDesktop = window.matchMedia('(min-width: 768px)').matches;
-  if(!isDesktop){ nav.style.top = ''; return; }
-  // On desktop, nav.bottom-tabs sits directly under whichever bar currently
-  // occupies the top of the page — normally header.top, but during
-  // multi-select the header is hidden and the fixed .select-bar takes its
-  // place instead. This used to always measure header.top, so its stale
-  // (often larger) height stuck around after selection mode hid the header,
-  // leaving the nav bar sticking too low and overlapping the select-bar.
-  const topBar = appEl.classList.contains('selecting')
-    ? document.querySelector('.select-bar')
-    : document.querySelector('header.top');
-  nav.style.top = topBar ? topBar.offsetHeight + 'px' : '0px';
+  // On desktop, nav.bottom-tabs sits directly under the header. While
+  // selecting, the header is hidden (offsetHeight naturally becomes 0),
+  // so the nav bar simply sticks to the very top of the page in that
+  // case — the select-bar now sits fixed *below* the nav bar instead of
+  // above it, so nav no longer needs to account for the select-bar here.
+  nav.style.top = isDesktop ? header.offsetHeight + 'px' : '';
 }
 
 function positionSelectBar(){
   const bar = document.querySelector('.select-bar');
-  if(bar) bar.style.top = '';
-  // The select-bar is position:fixed while selecting (on every screen
-  // size), taking itself out of normal flow — so `main`'s content would
-  // otherwise start out hidden underneath it. Pad main by the bar's real
-  // measured height (rather than a guessed constant) so content always
-  // starts right below it, however tall the bar actually renders (e.g.
-  // with the count text wrapping).
-  if(bar){
-    mainEl.style.paddingTop = (bar.offsetHeight + 18) + 'px';
+  const wrap = document.getElementById('selectBarWrap');
+  // Reset any leftover padding from a previous version of this function —
+  // position:sticky reserves its own space in the document flow (unlike
+  // position:fixed, which doesn't), so main never needs artificial
+  // top-padding to avoid the bar covering its content.
+  mainEl.style.paddingTop = '';
+  if(!bar) return;
+  const isDesktop = window.matchMedia('(min-width: 768px)').matches;
+  // On mobile the select-bar still takes over the very top of the page
+  // (WhatsApp-style, replacing the header). On desktop the header stays
+  // visible during selection, so the stacking order is header, then nav,
+  // then the select-bar sticking right below both.
+  // The offset is set on #selectBarWrap, not .select-bar — #selectBarWrap
+  // is the element that's actually position:sticky (see its CSS rule for
+  // why), so it's the one that needs the pixel `top`.
+  if(isDesktop){
+    const header = document.querySelector('header.top');
+    const nav = document.querySelector('nav.bottom-tabs');
+    const headerH = header ? header.offsetHeight : 0;
+    const navH = nav ? nav.offsetHeight : 0;
+    wrap.style.top = (headerH + navH) + 'px';
   } else {
-    mainEl.style.paddingTop = '';
+    wrap.style.top = '';
   }
 }
 
@@ -3579,7 +3646,7 @@ function sendToWhatsApp(orderId){
   const wasActive = o.status === 'active';
 
   const header = `Order\n\nTo ${o.supplierName},\n`;
-  const body = o.items.map((li, i)=> `${i + 1}. ${li.name} - ${li.qty} ${li.unit}`).join('\n\n');
+  const body = o.items.map((li, i)=> `${i + 1}. ${li.name} - ${li.qty} ${li.unit}`).join('\n');
   const message = `${header}\n${body}\n\nThank you!`;
 
   const phoneDigits = cleanPhone(o.supplierPhone);
@@ -3790,10 +3857,11 @@ function addItemToOrderDetail(stockId){
 
 function renderStocks(){
   let html = '';
+  let selectBarHtml = '';
   if(stockSelectionMode){
     const visibleIds = getFilteredSortedStocks().map(s=> s.id);
     const allSelected = visibleIds.length > 0 && visibleIds.every(id=> selectedStockIds.has(id));
-    html += `
+    selectBarHtml = `
       <div class="select-bar">
         <div class="sb-left">
           <button class="sb-cancel" title="Cancel selection" onclick="cancelStockSelection()">✕</button>
@@ -3826,6 +3894,7 @@ function renderStocks(){
 
   html += `<div id="stocksListWrap"></div>`;
 
+  document.getElementById('selectBarWrap').innerHTML = selectBarHtml;
   mainEl.innerHTML = html;
   renderStocksList();
   positionSelectBar();
@@ -3887,6 +3956,13 @@ function renderStocksList(){
           <div class="meta">${escapeHtml(s.supplierName)}</div>
         </div>
         <span class="unit-pill">${escapeHtml(s.unit)}</span>
+        ${inSelection ? `
+          <button class="icon-btn" title="Edit item"
+            ontouchstart="event.stopPropagation()"
+            ontouchend="event.stopPropagation()"
+            onmousedown="event.stopPropagation()"
+            onclick="event.stopPropagation(); startEditStock('${s.id}')">✎</button>
+        ` : ''}
       </div>
     `;
   });
@@ -4070,11 +4146,12 @@ function removeStock(id){
 function renderSuppliersDirectory(){
   const suppliers = getSuppliers();
   let html = '';
+  let selectBarHtml = '';
 
   if(supplierSelectionMode){
     const visibleKeys = getFilteredSuppliers().map(sup=> supplierKey(sup.name, sup.phone));
     const allSelected = visibleKeys.length > 0 && visibleKeys.every(k=> selectedSupplierKeys.has(k));
-    html += `
+    selectBarHtml = `
       <div class="select-bar">
         <div class="sb-left">
           <button class="sb-cancel" title="Cancel selection" onclick="cancelSupplierSelection()">✕</button>
@@ -4107,6 +4184,7 @@ function renderSuppliersDirectory(){
 
   html += `<div id="suppliersListWrap"></div>`;
 
+  document.getElementById('selectBarWrap').innerHTML = selectBarHtml;
   mainEl.innerHTML = html;
   renderSuppliersList();
   positionSelectBar();
@@ -4388,10 +4466,11 @@ function renderSupplierStockList(){
   const supplierItemIds = sup.items.map(item=> item.id);
 
   let html = '';
+  let selectBarHtml = '';
 
   if(stockSelectionMode){
     const allSelected = supplierItemIds.length > 0 && supplierItemIds.every(id=> selectedStockIds.has(id));
-    html += `
+    selectBarHtml = `
       <div class="select-bar">
         <div class="sb-left">
           <button class="sb-cancel" title="Cancel selection" onclick="cancelStockSelection()">✕</button>
@@ -4451,6 +4530,7 @@ function renderSupplierStockList(){
   });
 
   html += '</div>';
+  document.getElementById('selectBarWrap').innerHTML = selectBarHtml;
   mainEl.innerHTML = html;
   positionSelectBar();
   positionNavBar();
@@ -4599,6 +4679,22 @@ let keyboardOpen = false;
 let keyboardAdjustedFor = null; // tracks which focused element we've already nudged into view, so repeat viewport events (e.g. from scrolling) don't re-trigger it
 function handleKeyboardViewportChange(){
   if(!window.visualViewport) return;
+  // This whole "is the on-screen keyboard open" heuristic is meaningless on
+  // desktop — there's no virtual keyboard to cover content. Worse, the
+  // heightDiff check below can misfire there: a notification bar, DevTools,
+  // or other browser chrome can shift visualViewport vs innerHeight by more
+  // than the threshold, which was hiding nav.bottom-tabs via
+  // visibility:hidden — invisible, but still fully occupying its layout
+  // box, which is exactly why it measured correctly but never showed up.
+  if(window.matchMedia('(min-width: 768px)').matches){
+    // Defensive: if this ever got left hidden by a stale call from before
+    // a resize (e.g. narrow -> wide without a clean keyboard-close event),
+    // make sure desktop never keeps nav.bottom-tabs hidden.
+    const bottomTabs = document.querySelector('nav.bottom-tabs');
+    if(bottomTabs) bottomTabs.style.visibility = '';
+    keyboardOpen = false;
+    return;
+  }
   const heightDiff = window.innerHeight - window.visualViewport.height;
   const nowOpen = heightDiff > 120; // threshold to ignore address-bar show/hide, not just the keyboard
   const bottomTabs = document.querySelector('nav.bottom-tabs');
@@ -4635,6 +4731,7 @@ function handleKeyboardViewportChange(){
     openOverlays.forEach(el=>{
       el.style.height = window.visualViewport.height + 'px';
       el.style.top = window.visualViewport.offsetTop + 'px';
+      el.classList.add('keyboard-open');
     });
 
     // Nudge the field into view once per focus, not on every subsequent
@@ -4654,6 +4751,7 @@ function handleKeyboardViewportChange(){
     document.querySelectorAll('.modal-overlay, .confirm-overlay').forEach(el=>{
       el.style.height = '';
       el.style.top = '';
+      el.classList.remove('keyboard-open');
     });
   }
 }
